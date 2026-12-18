@@ -12,11 +12,18 @@ Veikia Safari naršyklėje, Mac ir App Store nereikia.
 
 Įrašai ir raktai saugomi tik telefone (naršyklės atmintyje).
 
+## Funkcijos
+- **Įrašymas** telefone arba **esamo įrašo įkėlimas** (pvz., iš Diktofono: „Bendrinti“ → „Įrašyti į Failus“, tada programėlėje „Įkelti“). Dideli failai automatiškai dalijami į 10 min. dalis.
+- **Kas ką pasakė:** Claude pagal turinį nustato kalbėtojus (vardus, jei jie minimi). Tai daroma ne pagal balsą, todėl galimi netikslumai.
+- **Paieška** tarp visų pokalbių ir **Susitarimų sąrašas** iš visų pokalbių, su žymėjimu „atlikta“.
+- **Braukimas į kairę** sąraše: „Persiųsti“ arba „Ištrinti“ (dar kartą paspaudus „Tikrai?“).
+- **Raktų perkėlimas QR kodu:** kompiuteryje ⚙︎ → įveskite raktą → „QR kodas“ → nuskenuokite iPhone kamera.
+
 ## Paruošimas (vieną kartą)
 1. **Groq raktas:** užsiregistruokite console.groq.com → *API Keys* → *Create API Key*. Nukopijuokite raktą (`gsk_...`).
 2. **Programėlė internete:** failus reikia patalpinti nemokamame svetainių talpinime (pvz., GitHub Pages).
 3. **iPhone:** atidarykite programėlės adresą **Safari** → „Bendrinti“ → **„Pridėti prie pradžios ekrano“**.
-4. Programėlėje ⚙︎ **Nustatymai** → įklijuokite Groq raktą → *Išsaugoti*.
+4. Nukopijuokite Groq raktą ir programėlėje paspauskite **„Įklijuoti raktą“** (arba naudokite QR kodą iš kompiuterio).
 5. Pirmą kartą įrašant leiskite naudoti mikrofoną.
 
 ## Svarbu žinoti

@@ -58,14 +58,24 @@ main { max-width: 760px; margin: 0 auto; padding: 16px 16px calc(var(--bottom) +
 .empty svg { color: var(--red); }
 .empty h2 { margin: 12px 0 6px; font-size: 24px; }
 
+.bottombar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 4;
+  display: flex; justify-content: center; align-items: center; gap: 12px;
+  padding: 14px 16px calc(var(--bottom) + 16px);
+  background: linear-gradient(to top, var(--bg) 60%, transparent);
+}
 .fab {
-  position: fixed; left: 50%; transform: translateX(-50%);
-  bottom: calc(var(--bottom) + 20px); z-index: 4;
   display: flex; align-items: center; gap: 10px;
-  border: 0; border-radius: 99px; padding: 16px 28px;
+  border: 0; border-radius: 99px; padding: 16px 26px;
   background: var(--red); color: #fff; font-weight: 700; font-size: 18px;
   box-shadow: 0 8px 24px rgb(229 56 59 / .35); white-space: nowrap;
 }
+.upl {
+  display: grid; justify-items: center; gap: 2px; margin: 0; cursor: pointer;
+  min-width: 64px; padding: 8px 10px; border-radius: 16px; border: 1px solid var(--line);
+  background: var(--card); color: var(--ink); font-size: 12px; font-weight: 600;
+}
+.vh { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; clip: rect(0 0 0 0); }
 .fab .dot { width: 14px; height: 14px; border-radius: 50%; background: #fff; }
 
 /* įrašymas */
@@ -94,8 +104,6 @@ main { max-width: 760px; margin: 0 auto; padding: 16px 16px calc(var(--bottom) +
 h4 { margin: 20px 0 8px; font-size: 15px; text-transform: none; color: var(--muted); }
 ul { margin: 0; padding-left: 20px; }
 li { margin: 4px 0; }
-.agree { border-left: 4px solid var(--green); }
-.agree p { margin: 0 0 6px; font-weight: 600; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 14px; color: var(--muted); }
 .topic summary { font-weight: 700; cursor: pointer; list-style: none; display: flex; gap: 10px; }
 .topic summary::-webkit-details-marker { display: none; }
@@ -137,3 +145,46 @@ a { color: var(--blue); }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* sąrašo eilutė su braukimu į šoną */
+.row { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; border-radius: 16px; overscroll-behavior-x: contain; }
+.row::-webkit-scrollbar { display: none; }
+.row > .item { flex: 0 0 100%; scroll-snap-align: start; }
+.acts { display: flex; flex: 0 0 auto; scroll-snap-align: end; margin-left: 8px; border-radius: 16px; overflow: hidden; }
+.act { width: 86px; border: 0; color: #fff; font-weight: 600; font-size: 13px; display: grid; place-items: center; align-content: center; gap: 4px; }
+.act.share { background: #2f6fde; }
+.act.del { background: var(--red); }
+.act.del[data-armed] { background: #a3161a; }
+.snip { display: block; font-size: 14px; color: var(--muted); margin: 2px 0 6px; overflow-wrap: anywhere; }
+mark { background: color-mix(in srgb, #f7c948 55%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
+.search { margin-bottom: 14px; }
+input[type=search] { width: 100%; font-size: 16px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); -webkit-appearance: none; appearance: none; }
+
+/* užduotys */
+.task { display: flex; gap: 12px; align-items: flex-start; }
+.task p { margin: 0 0 6px; font-weight: 600; }
+.task.isdone p { text-decoration: line-through; color: var(--muted); }
+.tick { margin: 0; padding: 2px 0 0; }
+.tick input { width: 24px; height: 24px; accent-color: var(--green); }
+.agree { border-left: 4px solid var(--green); }
+.link { border: 0; background: none; padding: 6px 0 0; color: var(--blue); font-size: 14px; text-align: left; }
+.btn.danger { background: var(--red); border-color: var(--red); color: #fff; }
+
+/* pokalbis pagal kalbėtojus */
+.dialog { padding: 6px 16px; }
+.turn { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.turn:last-child { border-bottom: 0; }
+.turn p { margin: 2px 0 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.who { display: flex; gap: 10px; align-items: baseline; font-size: 14px; color: var(--muted); }
+.spk0 { color: light-dark(#2f6fde, #8fb0ff); } .spk1 { color: light-dark(#c2410c, #fb923c); } .spk2 { color: light-dark(#15803d, #5fd39a); } .spk3 { color: light-dark(#9333ea, #c4a1ff); }
+
+/* nustatymai */
+.inline { display: flex; gap: 8px; }
+.inline input { flex: 1; }
+.setup { border: 2px solid var(--red); }
+.setup h3 { font-size: 19px; }
+.setup ol { padding-left: 20px; }
+.qr { background: #fff; padding: 12px; border-radius: 16px; max-width: 300px; margin: 12px auto 0; }
+.qr svg { display: block; width: 100%; height: auto; }
+.spinner.sm { width: 11px; height: 11px; border-width: 2px; }
+.hint.center { text-align: center; }

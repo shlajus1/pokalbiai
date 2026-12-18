@@ -1,23 +1,60 @@
 // Pokalbių asistentas – interneto programėlė (veikia iPhone Safari, pridėjus prie pradžios ekrano).
-// Įrašas → tekstas (Groq / OpenAI Whisper) → analizė (Claude API arba nemokamai per Claude programėlę).
+// Įrašas arba įkeltas failas → tekstas (Groq / OpenAI) → analizė (Claude API arba nemokamai per Claude programėlę).
 
-const SEG_SEC = Number(new URLSearchParams(location.search).get('seg')) || 300; // įrašas skaidomas į 5 min. dalis: mažesni failai, tekstas ruošiamas jau įrašant
+const SEG_SEC = Number(new URLSearchParams(location.search).get('seg')) || 300; // įrašas skaidomas į 5 min. dalis
+const MAX_UPLOAD = 24e6;      // Groq nemokamo plano failo riba ~25 MB
+const SPLIT_SEC = 600;        // didelis įkeltas failas skaidomas į 10 min. WAV dalis
 const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const fmtDur = sec => {
-  sec = Math.max(0, Math.round(sec));
+  sec = Math.max(0, Math.round(sec || 0));
   const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
   return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0');
 };
 const fmtDate = t => new Date(t).toLocaleString('lt-LT', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 
-// ---------- Nustatymai (localStorage, tik šiame telefone) ----------
+// ---------- Nustatymai (localStorage, tik šiame įrenginyje) ----------
 const S = {
   get(k, d = '') { try { return localStorage.getItem('pa.' + k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('pa.' + k, v); } catch {} },
 };
+
+// Raktų perkėlimas tarp įrenginių: QR kodas arba kopijavimas/įklijavimas.
+const b64 = s => btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64 = s => atob(s.replace(/-/g, '+').replace(/_/g, '/'));
+function exportKeys() {
+  const o = { stt: S.get('stt', 'groq') };
+  for (const [k, n] of [['groq', 'g'], ['openai', 'o'], ['claude', 'c']]) if (S.get('key.' + k)) o[n] = S.get('key.' + k);
+  return b64(JSON.stringify(o));
+}
+function importKeys(code) {
+  const o = JSON.parse(unb64(code));
+  let n = 0;
+  for (const [k, short] of [['groq', 'g'], ['openai', 'o'], ['claude', 'c']]) if (o[short]) { S.set('key.' + k, o[short]); n++; }
+  if (o.stt) S.set('stt', o.stt);
+  return n;
+}
+/** Atpažįsta, kas įklijuota: perkėlimo kodas arba atskiras raktas. Grąžina išsaugotų raktų skaičių. */
+function applyPasted(text) {
+  text = (text || '').trim();
+  const m = text.match(/POKALBIAI:([A-Za-z0-9_-]+)/) || text.match(/#raktai=([A-Za-z0-9_-]+)/);
+  if (m) return importKeys(m[1]);
+  if (/^gsk_\w{20,}$/.test(text)) { S.set('key.groq', text); S.set('stt', 'groq'); return 1; }
+  if (/^sk-ant-[\w-]{20,}$/.test(text)) { S.set('key.claude', text); return 1; }
+  if (/^sk-[\w-]{20,}$/.test(text)) { S.set('key.openai', text); S.set('stt', 'openai'); return 1; }
+  return 0;
+}
+async function pasteKeys() {
+  let text = '';
+  try { text = await navigator.clipboard.readText(); } catch { toast('Nepavyko perskaityti iškarpinės. Įklijuokite raktą nustatymuose.'); return false; }
+  const n = applyPasted(text);
+  toast(n ? 'Raktas išsaugotas ✓' : 'Iškarpinėje nėra tinkamo rakto.');
+  return n > 0;
+}
 
 // ---------- IndexedDB: įrašai ir garso dalys ----------
 const DB = (() => {
@@ -64,24 +101,27 @@ async function updateRec(id, patch) {
 
 // ---------- Kalbos atpažinimas ----------
 const STT = {
-  groq: { name: 'Groq', url: 'https://api.groq.com/openai/v1/audio/transcriptions', model: 'whisper-large-v3', keys: 'https://console.groq.com/keys' },
-  openai: { name: 'OpenAI', url: 'https://api.openai.com/v1/audio/transcriptions', model: 'gpt-4o-transcribe', keys: 'https://platform.openai.com/api-keys' },
+  groq: { name: 'Groq', url: 'https://api.groq.com/openai/v1/audio/transcriptions', model: 'whisper-large-v3', format: 'verbose_json', keys: 'https://console.groq.com/keys' },
+  openai: { name: 'OpenAI', url: 'https://api.openai.com/v1/audio/transcriptions', model: 'gpt-4o-transcribe', format: 'json', keys: 'https://platform.openai.com/api-keys' },
 };
 
 async function errorText(r) {
   try { const j = await r.json(); return j.error?.message || JSON.stringify(j); } catch { return r.statusText || 'nežinoma klaida'; }
 }
 
+const splitSentences = text => (text || '').match(/[^.!?…]+[.!?…]*\s*/g)?.map(s => s.trim()).filter(Boolean) || [];
+
+/** Grąžina { text, lines: [{s: sekundė nuo dalies pradžios, t: tekstas}] } */
 async function transcribe(blob, mime, prompt) {
   const id = S.get('stt', 'groq'), p = STT[id], key = S.get('key.' + id);
   if (!key) throw new Error(`Įveskite ${p.name} API raktą nustatymuose (⚙︎).`);
-  const ext = /webm/.test(mime) ? 'webm' : /ogg/.test(mime) ? 'ogg' : /wav/.test(mime) ? 'wav' : 'm4a';
+  const ext = /webm/.test(mime) ? 'webm' : /ogg/.test(mime) ? 'ogg' : /wav/.test(mime) ? 'wav' : /mpeg|mp3/.test(mime) ? 'mp3' : 'm4a';
   for (let attempt = 0; ; attempt++) {
     const fd = new FormData();
     fd.append('file', blob, 'audio.' + ext);
     fd.append('model', p.model);
     fd.append('language', S.get('lang', 'lt'));
-    fd.append('response_format', 'json');
+    fd.append('response_format', p.format);
     if (prompt) fd.append('prompt', prompt);
     let r;
     try {
@@ -90,7 +130,14 @@ async function transcribe(blob, mime, prompt) {
       if (attempt < 3) { await sleep(5000 * (attempt + 1)); continue; }
       throw new Error('Nėra ryšio su ' + p.name + '. Patikrinkite internetą ir bandykite dar kartą.');
     }
-    if (r.ok) return ((await r.json()).text || '').trim();
+    if (r.ok) {
+      const j = await r.json();
+      const text = (j.text || '').trim();
+      const lines = Array.isArray(j.segments) && j.segments.length
+        ? j.segments.map(x => ({ s: x.start || 0, t: (x.text || '').trim() })).filter(x => x.t)
+        : splitSentences(text).map((t, i, a) => ({ s: null, t, i, n: a.length }));
+      return { text, lines };
+    }
     if ((r.status === 429 || r.status >= 500) && attempt < 5) {
       // nemokamo plano limitas arba laikina klaida – palaukiame ir kartojame
       const wait = Math.min(Number(r.headers.get('retry-after')) || 20 * (attempt + 1), 120);
@@ -99,27 +146,48 @@ async function transcribe(blob, mime, prompt) {
       Queue.note = '';
       continue;
     }
+    if (r.status === 401) throw new Error(`${p.name} raktas netinka. Patikrinkite jį nustatymuose (⚙︎).`);
+    if (r.status === 413) throw new Error('Failas per didelis paslaugai.');
     throw new Error(`${p.name} klaida (${r.status}): ${await errorText(r)}`);
   }
 }
 
-// ---------- Analizė su Claude ----------
-const SYSTEM = `You analyze transcripts of recorded conversations (meetings, calls, interviews). The transcript was produced by automatic speech recognition, so it has no speaker labels and may contain recognition errors; infer meaning from context and do not invent facts that are not supported by the transcript.
+/** Visų dalių eilutės su laiku nuo pokalbio pradžios. */
+function buildLines(segs) {
+  const out = [];
+  let offset = 0;
+  for (const s of segs) {
+    const dur = s.duration || 0;
+    const lines = s.lines?.length ? s.lines : splitSentences(s.text).map((t, i, a) => ({ s: null, t, i, n: a.length }));
+    for (const l of lines) {
+      const t = l.s != null ? l.s : (l.n ? dur * l.i / l.n : 0);
+      out.push({ t: offset + t, x: l.t });
+    }
+    offset += dur;
+  }
+  return out;
+}
+const getLines = rec => rec.lines?.length ? rec.lines
+  : (rec.transcript ? splitSentences(rec.transcript).map(x => ({ t: null, x })) : []);
 
-Write every field in the same language as the transcript (usually Lithuanian).
+// ---------- Analizė su Claude ----------
+const SYSTEM = `You analyze transcripts of recorded conversations (meetings, calls, interviews). The transcript was produced by automatic speech recognition and is given as numbered lines "[n] text". It has no speaker labels and may contain recognition errors; infer meaning from context and do not invent facts that are not supported by the transcript.
+
+Write every text field in the same language as the transcript (usually Lithuanian).
 
 - title: a short, specific title for the conversation (max ~8 words).
 - summary: 3–6 sentences covering the purpose, the main discussion and the outcome.
 - participants: names or roles of people who can be identified from the conversation; empty list if none.
 - topics: the main topics in the order they were discussed, each with a 1–2 sentence summary and the key points.
 - agreements: every concrete decision, agreement or commitment that was made. owner is the person responsible and deadline is the due date or time frame, each as an empty string when the conversation does not state it. Only include things that were actually agreed, not ideas that were merely mentioned.
-- open_questions: issues raised but left unresolved, or that need follow-up.`;
+- open_questions: issues raised but left unresolved, or that need follow-up.
+- speaker_turns: who is speaking, as a list of turns. Each turn starts at a line number (start_line) and lasts until the next turn starts. Infer speaker changes from content: questions and answers, people addressing each other by name, changes of viewpoint. Use a person's name when it can be identified, otherwise "Kalbėtojas 1", "Kalbėtojas 2" and so on, using the same label for the same person throughout. The first turn starts at line 0. If the speakers cannot be told apart, return a single turn.`;
 
 const str = d => ({ type: 'string', description: d });
 const strList = d => ({ type: 'array', items: { type: 'string' }, description: d });
 const SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['title', 'summary', 'participants', 'topics', 'agreements', 'open_questions'],
+  required: ['title', 'summary', 'participants', 'topics', 'agreements', 'open_questions', 'speaker_turns'],
   properties: {
     title: str('Short conversation title'),
     summary: str('Overall summary'),
@@ -133,12 +201,17 @@ const SCHEMA = {
       properties: { decision: str('What was agreed'), owner: str('Responsible person or empty string'), deadline: str('Deadline or empty string') },
     } },
     open_questions: strList('Unresolved questions or follow-ups'),
+    speaker_turns: { type: 'array', items: {
+      type: 'object', additionalProperties: false, required: ['start_line', 'speaker'],
+      properties: { start_line: { type: 'integer', description: 'Line number where this speaker starts' }, speaker: str('Speaker name or "Kalbėtojas N"') },
+    } },
   },
 };
 
-async function analyzeWithClaude(transcript) {
+async function analyzeWithClaude(lines) {
   const key = S.get('key.claude');
   if (!key) throw new Error('Įveskite Anthropic API raktą nustatymuose arba naudokite „Analizuoti nemokamai“.');
+  const numbered = lines.map((l, i) => `[${i}] ${l.x}`).join('\n');
   let r;
   try {
     r = await fetch('https://api.anthropic.com/v1/messages', {
@@ -154,7 +227,7 @@ async function analyzeWithClaude(transcript) {
         model: S.get('claudeModel', 'claude-opus-5-5'),
         max_tokens: 16000,
         system: SYSTEM,
-        messages: [{ role: 'user', content: `<transcript>\n${transcript}\n</transcript>\n\nAnalyze this conversation.` }],
+        messages: [{ role: 'user', content: `<transcript>\n${numbered}\n</transcript>\n\nAnalyze this conversation.` }],
         output_config: { effort: 'medium', format: { type: 'json_schema', schema: SCHEMA } },
         fallbacks: 'default', // jei saugos filtras atmeta užklausą, API pats bando atsarginį modelį
       }),
@@ -162,15 +235,23 @@ async function analyzeWithClaude(transcript) {
   } catch {
     throw new Error('Nėra ryšio su Claude. Patikrinkite internetą ir bandykite dar kartą.');
   }
+  if (r.status === 401) throw new Error('Anthropic raktas netinka. Patikrinkite jį nustatymuose (⚙︎).');
   if (!r.ok) throw new Error(`Claude klaida (${r.status}): ${await errorText(r)}`);
   const msg = await r.json();
   if (msg.stop_reason === 'refusal') throw new Error('Claude atsisakė apdoroti šį pokalbį.');
   if (msg.stop_reason === 'max_tokens') throw new Error('Claude atsakymas nutrūko. Bandykite dar kartą.');
   const text = (msg.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
-  try { return JSON.parse(text); } catch { throw new Error('Nepavyko perskaityti Claude atsakymo.'); }
+  let a;
+  try { a = JSON.parse(text); } catch { throw new Error('Nepavyko perskaityti Claude atsakymo.'); }
+  a.speaker_turns = (a.speaker_turns || [])
+    .filter(x => Number.isInteger(x.start_line) && x.start_line >= 0 && x.start_line < lines.length)
+    .sort((p, q) => p.start_line - q.start_line);
+  if (a.speaker_turns.length && a.speaker_turns[0].start_line !== 0) a.speaker_turns[0].start_line = 0;
+  return a;
 }
 
 function freePrompt(rec) {
+  const lines = getLines(rec).map(l => (l.t != null ? `[${fmtDur(l.t)}] ` : '') + l.x).join('\n');
   return `Žemiau – automatiškai atpažintas pokalbio tekstas (be kalbėtojų žymių, gali būti atpažinimo klaidų). Išanalizuok jį lietuviškai ir pateik:
 
 1. **Pavadinimas** – trumpas, konkretus.
@@ -179,11 +260,12 @@ function freePrompt(rec) {
 4. **Temos** – pokalbio eigos tvarka, kiekvienai 1–2 sakiniai ir svarbiausi punktai.
 5. **Susitarimai** – lentelė: kas nuspręsta | kas atsakingas | terminas. Tik tai, dėl ko tikrai susitarta.
 6. **Atviri klausimai** – kas liko neišspręsta ar reikia patikslinti.
+7. **Kas ką pasakė** – pokalbio eiga pagal kalbėtojus (vardai, jei aišku, kitaip „Kalbėtojas 1“, „Kalbėtojas 2“), su laiku, trumpai perteikiant kiekvieno mintis. Kalbėtojus nustatyk pagal turinį.
 
 Nesugalvok faktų, kurių nėra tekste.
 
 <pokalbis data="${fmtDate(rec.createdAt)}" trukmė="${fmtDur(rec.duration)}">
-${rec.transcript}
+${lines}
 </pokalbis>`;
 }
 
@@ -206,6 +288,7 @@ const Queue = {
       else if (Rec.active?.rec.id === id) Rec.active.warn = e.message + ' Įrašymas tęsiamas, tekstas bus paruoštas vėliau.';
     } finally {
       this.running.delete(id);
+      delete this.progress[id];
       UI.refresh();
     }
   },
@@ -216,22 +299,24 @@ const Queue = {
       if (s.text == null) {
         this.progress[id] = { done: segs.filter(x => x.text != null).length, total: segs.length };
         UI.refresh();
-        s.text = await transcribe(s.blob, s.mime, prev.slice(-200));
+        const res = await transcribe(s.blob, s.mime, prev.slice(-200));
+        s.text = res.text;
+        s.lines = res.lines;
         await DB.put('segs', s);
       }
       prev = s.text || prev;
     }
-    delete this.progress[id];
   },
   async finish(rec) {
     const segs = await DB.segs(rec.id);
     if (segs.some(s => s.text == null)) return;
+    const lines = buildLines(segs);
     const transcript = segs.map(s => s.text.trim()).filter(Boolean).join('\n\n');
     if (!transcript) {
       await updateRec(rec.id, { status: 'failed', error: 'Įraše neatpažinta kalba.' });
       return;
     }
-    await updateRec(rec.id, { transcript, status: 'transcribed', error: '' });
+    await updateRec(rec.id, { transcript, lines, status: 'transcribed', error: '' });
     UI.refresh();
     if (S.get('auto', '1') === '1' && S.get('key.claude')) await analyze(rec.id);
   },
@@ -241,8 +326,10 @@ async function analyze(id) {
   const rec = await updateRec(id, { status: 'analyzing', error: '' });
   UI.refresh();
   try {
-    const a = await analyzeWithClaude(rec.transcript);
-    const patch = { analysis: a, status: 'done' };
+    let lines = getLines(rec);
+    if (!rec.lines?.length) { lines = buildLines(await DB.segs(id)); if (!lines.length) lines = getLines(rec); }
+    const a = await analyzeWithClaude(lines);
+    const patch = { analysis: a, lines, status: 'done', done: [] };
     if (!rec.customTitle && a.title) patch.title = a.title;
     await updateRec(id, patch);
   } catch (e) {
@@ -268,7 +355,7 @@ const Rec = {
       throw new Error('Nėra leidimo naudoti mikrofoną. iPhone: Nustatymai → Safari → Mikrofonas → Leisti.');
     }
     const now = Date.now();
-    const rec = { id: uid(), title: 'Pokalbis ' + fmtDate(now), createdAt: now, duration: 0, status: 'recording', recordingDone: false };
+    const rec = { id: uid(), title: 'Pokalbis ' + fmtDate(now), createdAt: now, duration: 0, status: 'recording', recordingDone: false, source: 'mic' };
     await DB.put('recs', rec);
     const a = this.active = { rec, stream, idx: 0, total: 0, segTime: 0, paused: false, stops: [], warn: '' };
     try {
@@ -380,24 +467,112 @@ const Rec = {
 };
 
 document.addEventListener('visibilitychange', () => {
-  // grįžus į programėlę ekrano užraktą reikia paprašyti iš naujo
   if (document.visibilityState === 'visible' && Rec.active) Rec.wake();
 });
 
+// ---------- Esamo įrašo įkėlimas ----------
+function mediaDuration(blob) {
+  return new Promise(res => {
+    const el = document.createElement('audio');
+    const url = URL.createObjectURL(blob);
+    const done = v => { URL.revokeObjectURL(url); res(Number.isFinite(v) ? v : 0); };
+    el.preload = 'metadata';
+    el.onloadedmetadata = () => done(el.duration);
+    el.onerror = () => done(0);
+    setTimeout(() => done(0), 8000);
+    el.src = url;
+  });
+}
+
+function wav(samples, rate) {
+  const buf = new ArrayBuffer(44 + samples.length * 2), v = new DataView(buf);
+  const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + samples.length * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+/** Didelį failą iššifruoja (16 kHz mono) ir supjausto į 10 min. WAV dalis. */
+async function splitAudio(file) {
+  const rate = 16000;
+  const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  const ctx = new OAC(1, rate, rate);
+  const audio = await ctx.decodeAudioData(await file.arrayBuffer());
+  let mono = audio.getChannelData(0);
+  if (audio.numberOfChannels > 1) {
+    const other = audio.getChannelData(1), mix = new Float32Array(mono.length);
+    for (let i = 0; i < mono.length; i++) mix[i] = (mono[i] + other[i]) / 2;
+    mono = mix;
+  }
+  const per = SPLIT_SEC * audio.sampleRate, parts = [];
+  for (let start = 0; start < mono.length; start += per) {
+    const slice = mono.subarray(start, Math.min(start + per, mono.length));
+    parts.push({ blob: wav(slice, audio.sampleRate), duration: slice.length / audio.sampleRate });
+  }
+  return { parts, duration: mono.length / audio.sampleRate };
+}
+
+async function importFile(file) {
+  if (!file) return;
+  toast('Ruošiamas failas…');
+  const id = uid();
+  const title = file.name.replace(/\.[^.]+$/, '').trim() || 'Įkeltas įrašas';
+  let duration = await mediaDuration(file);
+  const segs = [];
+  if (file.size <= MAX_UPLOAD) {
+    segs.push({ blob: new Blob([file], { type: file.type || 'audio/mp4' }), mime: file.type || 'audio/mp4', duration });
+  } else {
+    try {
+      const { parts, duration: d } = await splitAudio(file);
+      duration = d;
+      parts.forEach(p => segs.push({ blob: p.blob, mime: 'audio/wav', duration: p.duration }));
+    } catch {
+      toast('Nepavyko apdoroti šio failo telefone. Pabandykite trumpesnį įrašą.');
+      return;
+    }
+  }
+  const rec = { id, title, createdAt: file.lastModified || Date.now(), duration, status: 'transcribing', recordingDone: true, source: 'file' };
+  await DB.put('recs', rec);
+  for (let i = 0; i < segs.length; i++) await DB.put('segs', { recId: id, idx: i, text: null, ...segs[i] });
+  Queue.kick(id);
+  UI.go('detail', { id });
+}
+
 // ---------- Eksportas ----------
+function dialogue(rec) {
+  const lines = getLines(rec), turns = rec.analysis?.speaker_turns || [];
+  if (!turns.length) return lines.map(l => ({ speaker: '', t: l.t, text: l.x }));
+  return turns.map((tu, i) => {
+    const end = turns[i + 1]?.start_line ?? lines.length;
+    const part = lines.slice(tu.start_line, end);
+    return { speaker: tu.speaker, t: part[0]?.t ?? null, text: part.map(l => l.x).join(' ') };
+  }).filter(b => b.text);
+}
+
 function markdown(rec) {
   const a = rec.analysis;
   let md = `# ${rec.title}\n${fmtDate(rec.createdAt)} · ${fmtDur(rec.duration)}\n`;
   if (a) {
     md += `\n## Santrauka\n${a.summary}\n`;
     if (a.participants?.length) md += `\n## Dalyviai\n${a.participants.map(p => '- ' + p).join('\n')}\n`;
-    if (a.agreements?.length) md += `\n## Susitarimai\n${a.agreements.map(x => `- ${x.decision}${x.owner ? ' — atsakingas: ' + x.owner : ''}${x.deadline ? ' (terminas: ' + x.deadline + ')' : ''}`).join('\n')}\n`;
+    if (a.agreements?.length) md += `\n## Susitarimai\n${a.agreements.map((x, i) => `- [${(rec.done || []).includes(i) ? 'x' : ' '}] ${x.decision}${x.owner ? ' — atsakingas: ' + x.owner : ''}${x.deadline ? ' (terminas: ' + x.deadline + ')' : ''}`).join('\n')}\n`;
     if (a.topics?.length) md += `\n## Temos\n${a.topics.map((t, i) => `\n### ${i + 1}. ${t.title}\n${t.summary}\n${t.key_points.map(k => '- ' + k).join('\n')}`).join('\n')}\n`;
     if (a.open_questions?.length) md += `\n## Atviri klausimai\n${a.open_questions.map(q => '- ' + q).join('\n')}\n`;
   } else if (rec.pasted) {
     md += `\n${rec.pasted}\n`;
   }
-  if (rec.transcript) md += `\n## Pilnas tekstas\n${rec.transcript}\n`;
+  if (rec.transcript) {
+    const d = dialogue(rec);
+    md += `\n## Pokalbis\n` + (a?.speaker_turns?.length
+      ? d.map(b => `**${b.speaker}**${b.t != null ? ' (' + fmtDur(b.t) + ')' : ''}: ${b.text}`).join('\n\n')
+      : rec.transcript) + '\n';
+  }
   return md;
 }
 
@@ -413,13 +588,20 @@ async function share(text, title) {
   await copy(text, 'Nukopijuota – įklijuokite, kur reikia.');
 }
 
+async function shareRec(id) {
+  const rec = await DB.get('recs', id);
+  if (!rec) return;
+  if (!rec.transcript && !rec.pasted) { toast('Šis įrašas dar neapdorotas.'); return; }
+  share(markdown(rec), rec.title);
+}
+
 let toastTimer;
 function toast(msg) {
   const t = $('#toast');
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2800);
 }
 
 // ---------- Ekranai ----------
@@ -430,12 +612,30 @@ const STATUS = {
 };
 const badge = s => {
   const [label, cls] = STATUS[s] || ['', ''];
-  return `<span class="badge ${cls}">${cls === 'busy' ? '<span class="spinner" style="width:11px;height:11px;border-width:2px"></span> ' : ''}${label}</span>`;
+  return `<span class="badge ${cls}">${cls === 'busy' ? '<span class="spinner sm"></span> ' : ''}${label}</span>`;
+};
+const SPEAKER_COLORS = 4;
+const speakerClass = (name, map) => {
+  if (!(name in map)) map[name] = Object.keys(map).length % SPEAKER_COLORS;
+  return 'spk' + map[name];
+};
+const recText = r => [r.title, r.transcript, r.pasted, r.analysis?.summary,
+  ...(r.analysis?.agreements || []).map(x => `${x.decision} ${x.owner} ${x.deadline}`),
+  ...(r.analysis?.topics || []).map(t => `${t.title} ${t.summary} ${t.key_points.join(' ')}`),
+].filter(Boolean).join(' ').toLowerCase();
+
+const ICON = {
+  share: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7.5 7.5 12 3l4.5 4.5M5 12v7.5h14V12"/></svg>',
+  trash: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5"/></svg>',
+  upload: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M4 15v5h16v-5"/></svg>',
 };
 
 const UI = {
   view: { name: 'list' },
   tab: 'summary',
+  listTab: 'recs',
+  q: '',
+  showDone: false,
 
   go(name, extra = {}) {
     this.view = { name, ...extra };
@@ -446,9 +646,10 @@ const UI = {
 
   refresh() {
     const el = document.activeElement;
-    if (el && /INPUT|TEXTAREA|SELECT/.test(el.tagName)) return; // nekeičiame ekrano, kol rašote
-    if ([...document.querySelectorAll('audio')].some(a => !a.paused)) return; // ir kol klausotės
-    if (this.view.name === 'list' || this.view.name === 'detail') this.render();
+    if (el && /INPUT|TEXTAREA|SELECT/.test(el.tagName) && el.type !== 'checkbox' && el.type !== 'file') return; // nekeičiame ekrano, kol rašote
+    if ($$('audio').some(a => !a.paused)) return; // ir kol klausotės
+    if (this.view.name === 'list') this.list(true);
+    else if (this.view.name === 'detail') this.render();
   },
 
   async render() {
@@ -459,33 +660,137 @@ const UI = {
     if (v.name === 'record') return this.record();
     if (v.name === 'detail') return this.detail(v.id);
     if (v.name === 'settings') return this.settings();
+    if (v.name === 'keys') return this.keysReceived();
   },
 
-  async list() {
+  // ----- Sąrašas: pokalbiai ir susitarimai -----
+  async list(onlyResults) {
     $('#title').textContent = 'Pokalbiai';
-    const recs = (await DB.all('recs')).sort((a, b) => b.createdAt - a.createdAt);
+    this.recs = (await DB.all('recs')).sort((a, b) => b.createdAt - a.createdAt);
     if (this.view.name !== 'list') return;
-    const fab = `<button class="fab" id="new"><span class="dot"></span>Įrašyti pokalbį</button>`;
-    if (!recs.length) {
-      $('#view').innerHTML = `
-        <div class="empty">
-          <svg width="72" height="72" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
-          <h2>Dar nėra įrašų</h2>
-          <p class="muted">Įrašykite pokalbį – programėlė paruoš tekstą, santrauką, temas ir susitarimus.</p>
-          ${!S.get('key.' + S.get('stt', 'groq')) ? `<p><button class="btn primary" id="setup">Pirmiausia – nustatymai</button></p>` : ''}
-        </div>${fab}`;
-      $('#setup')?.addEventListener('click', () => this.go('settings'));
-    } else {
-      $('#view').innerHTML = `<div class="list">${recs.map(r => `
-        <button class="item" data-id="${esc(r.id)}">
-          <b>${esc(r.title)}</b>
-          <span class="meta"><span>${esc(fmtDate(r.createdAt))}</span><span>${esc(fmtDur(r.duration))}</span>${badge(r.status)}</span>
-        </button>`).join('')}</div>${fab}`;
-      document.querySelectorAll('.item').forEach(b => b.addEventListener('click', () => this.go('detail', { id: b.dataset.id })));
-    }
+    if (onlyResults && $('#results')) return this.results();
+    const hasKey = !!S.get('key.' + S.get('stt', 'groq'));
+    $('#view').innerHTML = `
+      ${hasKey ? '' : `<div class="card setup">
+        <h3>Pradžiai – Groq raktas</h3>
+        <p class="muted small">Nukopijuokite raktą (<b>gsk_…</b>) ir paspauskite „Įklijuoti“. Arba kompiuteryje atidarykite šią programėlę → ⚙︎ → „QR kodas“ ir nuskenuokite telefono kamera.</p>
+        <div class="actions"><button class="btn primary" id="pasteKey">Įklijuoti raktą</button><button class="btn" id="openSettings">Nustatymai</button></div>
+      </div>`}
+      <div class="tabs" role="tablist">
+        ${[['recs', 'Pokalbiai'], ['tasks', 'Susitarimai']].map(([k, l]) => `<button role="tab" data-list="${k}" aria-selected="${k === this.listTab}">${l}</button>`).join('')}
+      </div>
+      ${this.listTab === 'recs'
+        ? `<input type="search" id="q" class="search" placeholder="Ieškoti pokalbiuose…" value="${esc(this.q)}" enterkeyhint="search">`
+        : `<label class="check" style="margin:0 0 12px"><input type="checkbox" id="showDone" ${this.showDone ? 'checked' : ''}> Rodyti ir atliktus</label>`}
+      <div id="results"></div>
+      <div class="bottombar">
+        <button class="fab" id="new"><span class="dot"></span>Įrašyti pokalbį</button>
+        <label class="upl" for="file" aria-label="Įkelti garso failą">${ICON.upload}<span>Įkelti</span></label>
+        <input type="file" id="file" class="vh" accept="audio/*,.m4a,.mp3,.wav,.aac,.ogg,.webm,.mp4">
+      </div>`;
+    $('#pasteKey')?.addEventListener('click', async () => { if (await pasteKeys()) this.list(); });
+    $('#openSettings')?.addEventListener('click', () => this.go('settings'));
+    $$('[data-list]').forEach(b => b.addEventListener('click', () => { this.listTab = b.dataset.list; this.list(); }));
+    $('#q')?.addEventListener('input', e => { this.q = e.target.value; this.results(); });
+    $('#showDone')?.addEventListener('change', e => { this.showDone = e.target.checked; this.results(); });
     $('#new').addEventListener('click', () => this.go('record'));
+    $('#file').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; importFile(f); });
+    this.results();
   },
 
+  results() {
+    const box = $('#results');
+    if (!box) return;
+    const recs = this.recs || [];
+    if (this.listTab === 'tasks') return this.tasks(box, recs);
+
+    if (!recs.length) {
+      box.innerHTML = `<div class="empty">
+        <svg width="72" height="72" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+        <h2>Dar nėra įrašų</h2>
+        <p class="muted">Įrašykite pokalbį arba įkelkite garso failą – programėlė paruoš tekstą, santrauką, temas ir susitarimus.</p></div>`;
+      return;
+    }
+    const words = this.q.toLowerCase().split(/\s+/).filter(Boolean);
+    const found = words.length ? recs.filter(r => { const t = recText(r); return words.every(w => t.includes(w)); }) : recs;
+    if (!found.length) { box.innerHTML = `<p class="muted center">Nieko nerasta.</p>`; return; }
+    const snippet = r => {
+      if (!words.length) return '';
+      const t = (r.transcript || r.analysis?.summary || '').replace(/\s+/g, ' ');
+      const i = t.toLowerCase().indexOf(words[0]);
+      if (i < 0) return '';
+      const s = Math.max(0, i - 40);
+      return `<span class="snip">${s ? '…' : ''}${esc(t.slice(s, i))}<mark>${esc(t.slice(i, i + words[0].length))}</mark>${esc(t.slice(i + words[0].length, i + 80))}…</span>`;
+    };
+    box.innerHTML = `<div class="list">${found.map(r => `
+      <div class="row" data-id="${esc(r.id)}">
+        <button class="item">
+          <b>${esc(r.title)}</b>
+          ${snippet(r)}
+          <span class="meta"><span>${esc(fmtDate(r.createdAt))}</span><span>${esc(fmtDur(r.duration))}</span>${r.source === 'file' ? '<span>įkeltas</span>' : ''}${badge(r.status)}</span>
+        </button>
+        <div class="acts">
+          <button class="act share">${ICON.share}<span>Persiųsti</span></button>
+          <button class="act del">${ICON.trash}<span>Ištrinti</span></button>
+        </div>
+      </div>`).join('')}</div>
+      ${S.get('swiped') ? '' : '<p class="hint center">Patraukite pokalbį į kairę – persiųsti arba ištrinti.</p>'}`;
+
+    const rows = $$('.row', box);
+    rows.forEach(row => {
+      const id = row.dataset.id;
+      row.addEventListener('scroll', () => {
+        if (row.scrollLeft > 20) {
+          rows.forEach(o => { if (o !== row && o.scrollLeft > 0) o.scrollTo({ left: 0, behavior: 'smooth' }); });
+          if (!S.get('swiped')) S.set('swiped', '1');
+        }
+      }, { passive: true });
+      $('.item', row).addEventListener('click', () => {
+        if (row.scrollLeft > 20) row.scrollTo({ left: 0, behavior: 'smooth' });
+        else this.go('detail', { id });
+      });
+      $('.share', row).addEventListener('click', () => shareRec(id));
+      const del = $('.del', row);
+      del.addEventListener('click', async () => {
+        if (!del.dataset.armed) {
+          del.dataset.armed = '1';
+          $('span', del).textContent = 'Tikrai?';
+          setTimeout(() => { if (del.isConnected) { delete del.dataset.armed; $('span', del).textContent = 'Ištrinti'; } }, 3000);
+          return;
+        }
+        await DB.remove(id);
+        toast('Ištrinta.');
+        this.list(true);
+      });
+    });
+  },
+
+  tasks(box, recs) {
+    const items = recs.flatMap(r => (r.analysis?.agreements || []).map((a, i) => ({ r, a, i, done: (r.done || []).includes(i) })));
+    const shown = items.filter(x => this.showDone || !x.done);
+    const open = items.filter(x => !x.done).length;
+    if (!items.length) {
+      box.innerHTML = `<p class="muted center">Susitarimų dar nėra. Jie atsiras, kai pokalbiai bus išanalizuoti per Claude API.</p>`;
+      return;
+    }
+    box.innerHTML = `<p class="muted small">Neatlikta: <b>${open}</b> iš ${items.length}</p>
+      ${shown.length ? shown.map(x => `
+      <div class="card task ${x.done ? 'isdone' : ''}">
+        <label class="tick"><input type="checkbox" data-rec="${esc(x.r.id)}" data-i="${x.i}" ${x.done ? 'checked' : ''} aria-label="Atlikta"></label>
+        <div>
+          <p>${esc(x.a.decision)}</p>
+          <div class="tags">${x.a.owner ? `<span>Atsakingas: <b>${esc(x.a.owner)}</b></span>` : ''}${x.a.deadline ? `<span>Terminas: <b>${esc(x.a.deadline)}</b></span>` : ''}</div>
+          <button class="link" data-open="${esc(x.r.id)}">${esc(x.r.title)} · ${esc(fmtDate(x.r.createdAt))}</button>
+        </div>
+      </div>`).join('') : '<p class="muted center">Visi susitarimai atlikti.</p>'}`;
+    $$('input[data-rec]', box).forEach(cb => cb.addEventListener('change', async () => {
+      await toggleDone(cb.dataset.rec, Number(cb.dataset.i), cb.checked);
+      this.list(true);
+    }));
+    $$('[data-open]', box).forEach(b => b.addEventListener('click', () => { this.go('detail', { id: b.dataset.open }); this.tab = 'agree'; this.render(); }));
+  },
+
+  // ----- Įrašymas -----
   record() {
     $('#title').textContent = 'Naujas įrašas';
     $('#back').hidden = false;
@@ -496,21 +801,22 @@ const UI = {
         <div class="wave" id="wave">${'<i></i>'.repeat(32)}</div>
         <p class="warn" id="warn" hidden></p>
         <div class="controls" id="controls"></div>
-        <p class="note" id="note">Įrašymo metu laikykite programėlę atidarytą – užrakinus ekraną ar perjungus programėlę, iPhone įrašymą sustabdo. Ekranas neužges savaime.</p>
+        <p class="note">Įrašymo metu laikykite programėlę atidarytą – užrakinus ekraną ar perjungus programėlę, iPhone įrašymą sustabdo. Ekranas neužges savaime.</p>
       </div>`;
     this.levels = new Array(32).fill(0);
+    this.lastState = null;
     this.tick(true);
   },
 
   tick(force) {
-    if (this.view.name !== 'record') return;
+    if (this.view.name !== 'record' || !$('#clock')) return;
     const a = Rec.active;
     $('#clock').textContent = fmtDur(a?.total || 0);
     this.levels.shift();
     this.levels.push(Rec.level());
     const wave = $('#wave');
     wave.classList.toggle('on', !!a && !a.paused);
-    wave.querySelectorAll('i').forEach((el, i) => { el.style.height = (6 + this.levels[i] * 80) + 'px'; });
+    $$('i', wave).forEach((el, i) => { el.style.height = (6 + this.levels[i] * 80) + 'px'; });
     const w = $('#warn');
     w.hidden = !a?.warn;
     w.textContent = a?.warn || '';
@@ -542,6 +848,7 @@ const UI = {
     }
   },
 
+  // ----- Pokalbio rezultatai -----
   async detail(id) {
     const rec = await DB.get('recs', id);
     if (this.view.name !== 'detail' || this.view.id !== id) return;
@@ -586,13 +893,19 @@ const UI = {
     const t = this.tab;
     let body = '';
     if (t === 'text') {
-      const partial = segs.filter(s => s.text).map(s => s.text).join('\n\n');
-      body = rec.transcript || partial
-        ? `<div class="actions"><button class="btn" id="copyText">Kopijuoti tekstą</button></div><div class="card transcript">${esc(rec.transcript || partial)}</div>`
+      const partial = !rec.transcript && segs.some(s => s.text) ? buildLines(segs.filter(s => s.text)) : null;
+      const blocks = partial ? partial.map(l => ({ speaker: '', t: l.t, text: l.x })) : dialogue(rec);
+      const colors = {};
+      body = blocks.length
+        ? `<div class="actions"><button class="btn" id="copyText">Kopijuoti tekstą</button></div>
+           ${a?.speaker_turns?.length > 1 ? '<p class="hint" style="margin-top:0">Kalbėtojai nustatyti pagal pokalbio turinį, ne pagal balsą – gali pasitaikyti netikslumų.</p>' : ''}
+           <div class="card dialog">${blocks.map(b => `<div class="turn">
+              <div class="who">${b.speaker ? `<b class="${speakerClass(b.speaker, colors)}">${esc(b.speaker)}</b>` : ''}${b.t != null ? `<span>${esc(fmtDur(b.t))}</span>` : ''}</div>
+              <p>${esc(b.text)}</p></div>`).join('')}</div>`
         : `<p class="muted center">Tekstas dar ruošiamas.</p>`;
     } else if (t === 'audio') {
       body = segs.length
-        ? segs.map(s => `<div class="card"><h3>${s.idx + 1} dalis · ${esc(fmtDur(s.duration))}</h3><audio controls preload="none" data-idx="${s.idx}"></audio></div>`).join('')
+        ? segs.map(s => `<div class="card"><h3>${segs.length > 1 ? `${s.idx + 1} dalis · ` : ''}${esc(fmtDur(s.duration))}</h3><audio controls preload="none" data-idx="${s.idx}"></audio></div>`).join('')
         : `<p class="muted center">Garso nėra.</p>`;
     } else if (!a) {
       body = rec.pasted && t === 'summary'
@@ -606,8 +919,13 @@ const UI = {
         ${a.open_questions?.length ? `<h4>Atviri klausimai</h4><ul>${a.open_questions.map(q => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}`;
     } else if (t === 'agree') {
       body = a.agreements?.length
-        ? a.agreements.map(x => `<div class="card agree"><p>${esc(x.decision)}</p>
-            <div class="tags">${x.owner ? `<span>Atsakingas: <b>${esc(x.owner)}</b></span>` : ''}${x.deadline ? `<span>Terminas: <b>${esc(x.deadline)}</b></span>` : ''}</div></div>`).join('')
+        ? a.agreements.map((x, i) => {
+            const done = (rec.done || []).includes(i);
+            return `<div class="card task agree ${done ? 'isdone' : ''}">
+              <label class="tick"><input type="checkbox" data-i="${i}" ${done ? 'checked' : ''} aria-label="Atlikta"></label>
+              <div><p>${esc(x.decision)}</p>
+              <div class="tags">${x.owner ? `<span>Atsakingas: <b>${esc(x.owner)}</b></span>` : ''}${x.deadline ? `<span>Terminas: <b>${esc(x.deadline)}</b></span>` : ''}</div></div></div>`;
+          }).join('')
         : `<p class="muted center">Konkrečių susitarimų nerasta.</p>`;
     } else if (t === 'topics') {
       body = (a.topics || []).map((tp, i) => `<details class="card topic" ${i === 0 ? 'open' : ''}>
@@ -617,23 +935,27 @@ const UI = {
     }
 
     $('#view').innerHTML = `
-      <div class="head"><span>${esc(fmtDate(rec.createdAt))}</span><span>${esc(fmtDur(rec.duration))}</span>${badge(rec.status)}</div>
+      <div class="head"><span>${esc(fmtDate(rec.createdAt))}</span><span>${esc(fmtDur(rec.duration))}</span>${rec.source === 'file' ? '<span>įkeltas failas</span>' : ''}${badge(rec.status)}</div>
       ${status}${analyzeBox}
       <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${k === t}">${l}</button>`).join('')}</div>
       ${body}
       <div class="actions" style="margin-top:24px">
-        <button class="btn" id="share" ${rec.transcript ? '' : 'disabled'}>Dalintis</button>
+        <button class="btn" id="share" ${rec.transcript ? '' : 'disabled'}>${ICON.share} Persiųsti</button>
         <button class="btn" id="rename">Pervadinti</button>
         ${a || rec.pasted ? `<button class="btn" id="reanalyze" ${busy ? 'disabled' : ''}>Analizuoti iš naujo</button>` : ''}
-        <button class="btn red" id="del">Ištrinti</button>
+        <button class="btn red" id="del">${ICON.trash} Ištrinti</button>
       </div>
       <div id="dialog"></div>`;
 
-    document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => { this.tab = b.dataset.tab; this.render(); }));
-    document.querySelectorAll('audio[data-idx]').forEach(el => {
+    $$('[data-tab]').forEach(b => b.addEventListener('click', () => { this.tab = b.dataset.tab; this.render(); }));
+    $$('audio[data-idx]').forEach(el => {
       const s = segs.find(x => x.idx === Number(el.dataset.idx));
       el.src = URL.createObjectURL(s.blob);
     });
+    $$('.task input[data-i]').forEach(cb => cb.addEventListener('change', async () => {
+      await toggleDone(id, Number(cb.dataset.i), cb.checked);
+      this.render();
+    }));
     $('#retry')?.addEventListener('click', async () => {
       if (rec.transcript) { await updateRec(id, { error: '' }); analyze(id); }
       else { await updateRec(id, { status: 'transcribing', error: '' }); Queue.kick(id); this.render(); }
@@ -662,7 +984,7 @@ const UI = {
       toast('Išsaugota.');
       this.render();
     });
-    $('#copyText')?.addEventListener('click', () => copy(rec.transcript || segs.filter(s => s.text).map(s => s.text).join('\n\n'), 'Tekstas nukopijuotas.'));
+    $('#copyText')?.addEventListener('click', () => copy(markdown(rec).split('## Pokalbis\n')[1] || rec.transcript || '', 'Tekstas nukopijuotas.'));
     $('#share').addEventListener('click', () => share(markdown(rec), rec.title));
     $('#rename').addEventListener('click', () => {
       $('#dialog').innerHTML = `<div class="card"><label for="newTitle" style="margin-top:0">Naujas pavadinimas</label>
@@ -679,16 +1001,18 @@ const UI = {
     });
     $('#del').addEventListener('click', () => {
       $('#dialog').innerHTML = `<div class="card"><p style="margin-top:0">Ištrinti šį įrašą visam laikui?</p>
-        <div class="actions"><button class="btn primary" id="yesDel" style="background:var(--red);border-color:var(--red);color:#fff">Ištrinti</button><button class="btn" id="noDel">Atšaukti</button></div></div>`;
+        <div class="actions"><button class="btn danger" id="yesDel">Ištrinti</button><button class="btn" id="noDel">Atšaukti</button></div></div>`;
       $('#dialog').scrollIntoView({ behavior: 'smooth' });
       $('#yesDel').addEventListener('click', async () => { await DB.remove(id); this.go('list'); });
       $('#noDel').addEventListener('click', () => { $('#dialog').innerHTML = ''; });
     });
   },
 
+  // ----- Nustatymai -----
   settings() {
     $('#title').textContent = 'Nustatymai';
     const stt = S.get('stt', 'groq'), model = S.get('claudeModel', 'claude-opus-5-5');
+    const phone = standalone() || /iPhone|iPad|Android/.test(navigator.userAgent);
     $('#view').innerHTML = `
       <form class="settings" id="form">
         <fieldset>
@@ -699,7 +1023,7 @@ const UI = {
             <option value="openai" ${stt === 'openai' ? 'selected' : ''}>OpenAI (mokama, ~0,36 $/val.)</option>
           </select>
           <label for="sttKey">API raktas</label>
-          <input type="password" id="sttKey" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(S.get('key.' + stt))}">
+          <div class="inline"><input type="password" id="sttKey" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(S.get('key.' + stt))}"><button type="button" class="btn" id="pasteHere">Įklijuoti</button></div>
           <p class="hint" id="sttHint"></p>
           <label for="lang">Pokalbių kalba</label>
           <select id="lang">
@@ -719,20 +1043,24 @@ const UI = {
           </select>
           <label class="check"><input type="checkbox" id="auto" ${S.get('auto', '1') === '1' ? 'checked' : ''}> Analizuoti automatiškai, kai tekstas paruoštas</label>
         </fieldset>
+        <button class="btn primary" type="submit" style="width:100%">Išsaugoti</button>
+        <fieldset style="margin-top:28px">
+          <legend>Perkelti raktus į ${phone ? 'kitą įrenginį' : 'telefoną'}</legend>
+          <p class="hint" style="margin-top:0">Įveskite raktus čia, išsaugokite ir paspauskite „QR kodas“. Nuskenuokite jį iPhone kamera – raktai bus perkelti be kopijavimo.</p>
+          <div class="actions"><button type="button" class="btn" id="showQr">QR kodas</button><button type="button" class="btn" id="copyCode">Kopijuoti perkėlimo kodą</button></div>
+          <div id="qr"></div>
+        </fieldset>
         <fieldset>
           <legend>Privatumas</legend>
-          <p class="hint" style="margin-top:0">Įrašai ir raktai saugomi tik šiame telefone. Apdorojimui garsas siunčiamas pasirinktai paslaugai (Groq ar OpenAI), o tekstas – Anthropic. Svarbius pokalbius eksportuokite („Dalintis“).</p>
+          <p class="hint" style="margin-top:0">Įrašai ir raktai saugomi tik šiame įrenginyje. Apdorojimui garsas siunčiamas pasirinktai paslaugai (Groq ar OpenAI), o tekstas – Anthropic. QR kode yra jūsų raktai – nerodykite jo kitiems. Svarbius pokalbius eksportuokite („Persiųsti“).</p>
         </fieldset>
-        <button class="btn primary" type="submit" style="width:100%">Išsaugoti</button>
       </form>`;
     const hint = () => {
       const p = STT[$('#stt').value];
-      $('#sttHint').innerHTML = `Raktą gausite <a href="${p.keys}" target="_blank" rel="noopener">${p.keys.replace('https://', '')}</a>.`;
+      $('#sttHint').innerHTML = `Raktą gausite <a href="${p.keys}" target="_blank" rel="noopener">${p.keys.replace('https://', '')}</a>. Jis prasideda ${p === STT.groq ? '<b>gsk_</b>' : '<b>sk-</b>'}.`;
     };
     hint();
-    $('#stt').addEventListener('change', () => { $('#sttKey').value = S.get('key.' + $('#stt').value); hint(); });
-    $('#form').addEventListener('submit', e => {
-      e.preventDefault();
+    const save = () => {
       const id = $('#stt').value;
       S.set('stt', id);
       S.set('key.' + id, $('#sttKey').value.trim());
@@ -740,13 +1068,79 @@ const UI = {
       S.set('key.claude', $('#claudeKey').value.trim());
       S.set('claudeModel', $('#model').value);
       S.set('auto', $('#auto').checked ? '1' : '0');
+    };
+    $('#stt').addEventListener('change', () => { $('#sttKey').value = S.get('key.' + $('#stt').value); hint(); });
+    $('#pasteHere').addEventListener('click', async () => {
+      try {
+        const text = (await navigator.clipboard.readText()).trim();
+        if (applyPasted(text) && /POKALBIAI:|#raktai=/.test(text)) { toast('Raktai perkelti ✓'); this.settings(); return; }
+        $('#sttKey').value = text;
+      } catch { toast('Nepavyko perskaityti iškarpinės – įklijuokite ranka.'); }
+    });
+    $('#showQr').addEventListener('click', async () => {
+      save();
+      if (!S.get('key.groq') && !S.get('key.openai') && !S.get('key.claude')) { toast('Pirmiausia įveskite raktą.'); return; }
+      try {
+        await loadScript('qrcode.js');
+        const qr = window.qrcode(0, 'M');
+        qr.addData(location.origin + location.pathname + '#raktai=' + exportKeys());
+        qr.make();
+        $('#qr').innerHTML = `<div class="qr">${qr.createSvgTag({ cellSize: 6, margin: 3, scalable: true })}</div>
+          <p class="hint center">Atidarykite iPhone <b>Kamerą</b>, nukreipkite į kodą ir paspauskite pasirodžiusią nuorodą.</p>`;
+        $('#qr').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } catch { toast('Nepavyko sukurti QR kodo.'); }
+    });
+    $('#copyCode').addEventListener('click', () => { save(); copy('POKALBIAI:' + exportKeys(), 'Kodas nukopijuotas. Kitame įrenginyje: ⚙︎ → „Įklijuoti“.'); });
+    $('#form').addEventListener('submit', e => {
+      e.preventDefault();
+      save();
       document.activeElement?.blur();
       toast('Išsaugota.');
       this.go('list');
     });
   },
+
+  // ----- Atidaryta per QR kodą -----
+  keysReceived() {
+    $('#title').textContent = 'Raktai gauti';
+    $('#back').hidden = false;
+    const code = 'POKALBIAI:' + exportKeys();
+    $('#view').innerHTML = `
+      <div class="card setup">
+        <h3>✓ Raktai išsaugoti</h3>
+        ${standalone()
+          ? '<p>Galite pradėti įrašinėti.</p><button class="btn primary" id="go">Pradėti</button>'
+          : `<p>Raktai išsaugoti šioje Safari kortelėje. <b>Programėlė pradžios ekrane turi atskirą atmintį</b>, todėl:</p>
+             <ol>
+               <li>Paspauskite <b>„Kopijuoti raktus“</b>.</li>
+               <li>Jei programėlės pradžios ekrane dar nėra: Safari apačioje „Bendrinti“ → „Pridėti prie pradžios ekrano“.</li>
+               <li>Atidarykite programėlę „Pokalbiai“ ir paspauskite <b>„Įklijuoti raktą“</b>.</li>
+             </ol>
+             <div class="actions"><button class="btn primary" id="copyKeys">Kopijuoti raktus</button><button class="btn" id="go">Naudoti čia, Safari</button></div>`}
+      </div>`;
+    $('#copyKeys')?.addEventListener('click', () => copy(code, 'Nukopijuota! Dabar atidarykite programėlę ir paspauskite „Įklijuoti raktą“.'));
+    $('#go').addEventListener('click', () => this.go('list'));
+  },
 };
 window.UI = UI;
+
+async function toggleDone(id, i, on) {
+  const rec = await DB.get('recs', id);
+  if (!rec) return;
+  const set = new Set(rec.done || []);
+  on ? set.add(i) : set.delete(i);
+  rec.done = [...set];
+  await DB.put('recs', rec);
+}
+
+function loadScript(src) {
+  if (window.qrcode) return Promise.resolve();
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = src; s.onload = res; s.onerror = rej;
+    document.head.appendChild(s);
+  });
+}
 
 $('#back').addEventListener('click', async () => {
   if (UI.view.name === 'record' && Rec.active) {
@@ -762,6 +1156,13 @@ window.addEventListener('beforeunload', e => { if (Rec.active) { e.preventDefaul
 // ---------- Paleidimas ----------
 (async () => {
   try { await navigator.storage?.persist?.(); } catch {}
+  // Atidaryta per QR kodą: išsaugome raktus ir išvalome adresą.
+  const m = location.hash.match(/raktai=([A-Za-z0-9_-]+)/);
+  let fromQr = false;
+  if (m) {
+    try { fromQr = importKeys(m[1]) > 0; } catch {}
+    history.replaceState(null, '', location.pathname + location.search);
+  }
   // Jei programėlė buvo uždaryta įrašant ar apdorojant – tęsiame su tuo, kas išsaugota.
   for (const r of await DB.all('recs')) {
     if (r.status === 'recording') {
@@ -775,5 +1176,5 @@ window.addEventListener('beforeunload', e => { if (Rec.active) { e.preventDefaul
       await updateRec(r.id, { status: 'transcribed', error: 'Analizė nutrūko. Bandykite dar kartą.' });
     }
   }
-  UI.render();
+  fromQr ? UI.go('keys') : UI.render();
 })();
