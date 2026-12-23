@@ -48,3 +48,11 @@ Kauno sandėliui (ks@getz.lt) su tema `Klientas | Užsakymo arba sąskaitos nr. 
 - Duomenys saugomi tik telefone. Programėlė veikia ir be ryšio.
 
 Problemų ir sprendimų sąrašai bei gavėjo adresas yra `nusiskundimai/app.js` pradžioje. Brūkšninius kodus skaito [ZXing](https://github.com/zxing-js/library) (MIT).
+
+## Android programėlė (`android/`)
+
+Ta pati programėlė kaip APK: puslapio failai iš `nusiskundimai/` įdedami į vidų, o nuotraukos **prisegamos prie laiško automatiškai**.
+Interneto leidimo ji neturi. Diegimo puslapis: `<svetainės adresas>/nusiskundimai/android.html`.
+
+Pakeitus `nusiskundimai/` failus, APK reikia sukompiliuoti iš naujo: `android/build.sh nusiskundimai/nusiskundimai.apk`
+(reikalavimai ir kintamieji aprašyti faile). Pasirašymo raktas repozitorijoje **nelaikomas**. Be jo įdiegtos programėlės atnaujinti nepavyks.

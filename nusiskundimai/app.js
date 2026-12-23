@@ -1,4 +1,6 @@
 const TO = 'ks@getz.lt';
+// Android programėlės (android/) tiltas: pati prisega nuotraukas prie laiško. Naršyklėje jo nėra.
+const native = window.Native;
 
 // qty: kiekio lauko pavadinimas; line: žodis laiške; needItem: ar būtina nurodyti prekę
 const PROBLEMS = [
@@ -193,19 +195,30 @@ function validate() {
 /* ---------- Siuntimas ---------- */
 $('form').onsubmit = e => { e.preventDefault(); if (validate()) openSend(); };
 
+const toBase64 = blob => new Promise((ok, no) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = () => no(r.error);
+  r.readAsDataURL(blob);
+});
 const shareFiles = () => draft.photos.map((b, n) => new File([b], `nuotrauka-${n + 1}.jpg`, { type: 'image/jpeg' }));
 function openSend() {
   $('pTo').textContent = TO;
   $('pSubject').textContent = subjectOf(draft);
   $('pBody').textContent = bodyOf(draft);
   $('openMail').href = mailto(draft);
-  $('photoStep').hidden = !draft.photos.length;
-  $('share').hidden = !(draft.photos.length && navigator.canShare?.({ files: shareFiles() }));
+  $('photoStep').hidden = !!native || !draft.photos.length;
+  $('photoAuto').hidden = !native || !draft.photos.length;
+  $('share').hidden = !!native || !(draft.photos.length && navigator.canShare?.({ files: shareFiles() }));
   $('sendTitle').textContent = draft.preparing ? 'Ar laiškas išsiųstas?' : 'Laiškas paruoštas';
   $('sendDlg').showModal();
 }
 // Telefonas gali perkrauti programėlę, kol atidarytas paštas, todėl būsena išsaugoma
-$('openMail').onclick = () => {
+$('openMail').onclick = async e => {
+  if (native) {
+    e.preventDefault();
+    const photos = await Promise.all(draft.photos.map(toBase64));
+    native.send(TO, subjectOf(draft), bodyOf(draft), JSON.stringify(photos));
+  }
   draft.preparing = true; saveDraft();
   setTimeout(() => { $('sendTitle').textContent = 'Ar laiškas išsiųstas?'; }, 600);
 };
@@ -226,7 +239,7 @@ $('markSent').onclick = async () => {
 };
 
 async function copy(text, msg) {
-  try { await navigator.clipboard.writeText(text); toast(msg); } catch { toast('Nepavyko nukopijuoti'); }
+  try { native ? native.copy(text) : await navigator.clipboard.writeText(text); toast(msg); } catch { toast('Nepavyko nukopijuoti'); }
 }
 document.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => {
   const [text, msg] = { to: [TO, 'Adresas nukopijuotas'], subject: [subjectOf(draft), 'Tema nukopijuota'], body: [bodyOf(draft), 'Tekstas nukopijuotas'] }[b.dataset.copy];
@@ -406,4 +419,12 @@ try {
 } catch { storageFailed(); }
 renderForm(); renderClients(); renderList();
 if (draft.preparing) openSend();
-navigator.serviceWorker?.register('sw.js').catch(() => {});
+if (!native) navigator.serviceWorker?.register('sw.js').catch(() => {});
+
+// Android mygtukas „Atgal“: true, jei programėlė jį apdorojo pati
+window.onBack = () => {
+  const d = document.querySelector('dialog[open]');
+  if (d) { d.close(); return true; }
+  if (!$('listView').hidden) { show('new'); return true; }
+  return false;
+};

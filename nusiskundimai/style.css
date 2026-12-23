@@ -12,6 +12,10 @@
   --amber: light-dark(#8a5200, #f2b357);
   --head: #16336f;
 }
+/* Senesnės naršyklės be light-dark(): tik šviesi tema */
+@supports not (color: light-dark(#000, #fff)) {
+  :root { color-scheme: light; --bg: #f4f2ee; --card: #fff; --ink: #14161c; --muted: #5f636e; --line: #d9d6cf; --main: #2453c9; --onmain: #fff; --red: #c4262a; --green: #1f7a4d; --amber: #8a5200; }
+}
 * { box-sizing: border-box; min-width: 0; }
 [hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; scroll-padding: 90px 0 110px; }

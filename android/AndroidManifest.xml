@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="lt.nusiskundimai">
+  <!-- INTERNET leidimo sąmoningai nėra: programėlė duomenų niekur nesiunčia, laišką siunčia pašto programa -->
+  <uses-permission android:name="android.permission.CAMERA"/>
+  <uses-feature android:name="android.hardware.camera" android:required="false"/>
+  <queries>
+    <intent><action android:name="android.intent.action.SENDTO"/><data android:scheme="mailto"/></intent>
+    <intent><action android:name="android.intent.action.SEND"/><data android:mimeType="image/jpeg"/></intent>
+    <intent><action android:name="android.intent.action.SEND_MULTIPLE"/><data android:mimeType="image/jpeg"/></intent>
+    <intent><action android:name="android.media.action.IMAGE_CAPTURE"/></intent>
+  </queries>
+  <application android:label="Nusiskundimai" android:icon="@mipmap/icon" android:theme="@style/App" android:allowBackup="false">
+    <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
+        android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+    <provider android:name=".PhotoProvider" android:authorities="lt.nusiskundimai.photos" android:exported="false" android:grantUriPermissions="true"/>
+  </application>
+</manifest>
