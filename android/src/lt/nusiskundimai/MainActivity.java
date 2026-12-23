@@ -12,11 +12,13 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -46,6 +48,7 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileCallback;
     private PermissionRequest scanRequest;
     private File shot;
+    private final long created = SystemClock.elapsedRealtime();
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -82,6 +85,14 @@ public class MainActivity extends Activity {
             } catch (IOException e) {
                 return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, new ByteArrayInputStream(new byte[0]));
             }
+        }
+        // Trūkstant atminties Android gali sustabdyti naršyklės variklį. Juodraštis išsaugotas, tad ekraną atkuriame.
+        @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
+            if (isFinishing()) return true;
+            // Jei nulūžo vos pasileidęs, kartoti beprasmiška
+            if (SystemClock.elapsedRealtime() - created > 10000) recreate();
+            else { say("Neveikia „Android System WebView“. Atnaujinkite ją „Google Play“ parduotuvėje."); finish(); }
+            return true;
         }
         @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
             return !req.getUrl().toString().startsWith(ORIGIN);
