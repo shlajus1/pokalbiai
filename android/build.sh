@@ -4,7 +4,7 @@
 # DEBUG=1 leidžia prisijungti per chrome://inspect (tik bandymams).
 # Naujinimui padidinkite VERSION ir pasirašykite TUO PAČIU raktu, kitaip Android neleis atnaujinti.
 set -euo pipefail
-VERSION=1
+VERSION=2
 out=$(realpath -m "$1"); cd "$(dirname "$0")"
 bt=$ANDROID_HOME/build-tools/36.0.0; jar=$ANDROID_HOME/platforms/android-34/android.jar
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
