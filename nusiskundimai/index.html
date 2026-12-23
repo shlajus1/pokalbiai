@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="lt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Klientų nusiskundimai</title>
+<meta name="description" content="Paruošia kliento nusiskundimo laišką Kauno sandėliui reikiamu formatu.">
+<meta name="theme-color" content="#16336f">
+<meta name="format-detection" content="telephone=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Nusiskundimai">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1 id="title">Naujas nusiskundimas</h1>
+  <button id="clear" class="ghost" type="button">Išvalyti</button>
+</header>
+
+<main id="newView">
+<form id="form" novalidate>
+  <section>
+    <label for="client">Klientas</label>
+    <input id="client" list="clients" autocomplete="off" placeholder="Pvz., Autoaibė Plungė">
+    <datalist id="clients"></datalist>
+    <label for="order">Užsakymo arba sąskaitos nr.</label>
+    <input id="order" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="TO26-123456">
+    <p id="dup" class="notice" hidden></p>
+    <label for="place">Parduotuvė arba pristatymo adresas</label>
+    <input id="place" autocomplete="off">
+  </section>
+
+  <section>
+    <fieldset id="problemBox">
+      <legend>Problema</legend>
+      <div id="problems" class="chips"></div>
+    </fieldset>
+    <div id="otherBox" hidden>
+      <label for="problemOther">Įvardykite problemą</label>
+      <input id="problemOther" autocomplete="off" maxlength="60">
+    </div>
+  </section>
+
+  <section>
+    <h2>Prekės</h2>
+    <div id="items"></div>
+    <button id="addItem" class="btn" type="button">Pridėti kitą prekę</button>
+  </section>
+
+  <section>
+    <label for="desc">Trumpas aprašymas</label>
+    <textarea id="desc" rows="3" placeholder="Pvz., užsakyta 10 vnt., gauta 4 vnt."></textarea>
+    <fieldset>
+      <legend>Pageidaujamas sprendimas</legend>
+      <div id="solutions" class="chips"></div>
+    </fieldset>
+    <label for="solutionNote">Sprendimo patikslinimas (nebūtina)</label>
+    <input id="solutionNote" autocomplete="off">
+  </section>
+
+  <section>
+    <h2>Nuotraukos</h2>
+    <div id="photos" class="photos"></div>
+    <input id="photoInput" class="vh" type="file" accept="image/*" multiple>
+    <label for="photoInput" class="btn">Pridėti nuotraukų</label>
+  </section>
+
+  <button class="btn primary wide" type="submit">Paruošti laišką</button>
+</form>
+</main>
+
+<main id="listView" hidden></main>
+
+<nav>
+  <button type="button" data-view="new" aria-current="page">Naujas</button>
+  <button type="button" data-view="list">Registras <span id="openCount" hidden></span></button>
+</nav>
+
+<dialog id="sendDlg" aria-labelledby="sendTitle">
+  <h2 id="sendTitle">Laiškas paruoštas</h2>
+  <div class="mail">
+    <p><span>Kam</span><b id="pTo"></b></p>
+    <p><span>Tema</span><b id="pSubject"></b></p>
+    <pre id="pBody"></pre>
+  </div>
+  <div id="photoStep" hidden>
+    <p><b>Pirmiausia nukopijuokite nuotraukas</b>, o atsidariusiame laiške palaikykite pirštą teksto vietoje ir pasirinkite „Įklijuoti“.</p>
+    <button id="copyPhotos" class="btn wide" type="button">Kopijuoti nuotraukas</button>
+  </div>
+  <a id="openMail" class="btn primary wide">Atidaryti laišką</a>
+  <details>
+    <summary>Kiti būdai</summary>
+    <p>Persiunčiate kliento laišką? Nukopijuokite temą ir tekstą į persiunčiamą laišką.</p>
+    <div class="row">
+      <button class="btn" type="button" data-copy="to">Kopijuoti adresą</button>
+      <button class="btn" type="button" data-copy="subject">Kopijuoti temą</button>
+      <button class="btn" type="button" data-copy="body">Kopijuoti tekstą</button>
+      <button id="share" class="btn" type="button" hidden>Bendrinti nuotraukas</button>
+    </div>
+  </details>
+  <div class="row end">
+    <button id="closeSend" class="btn" type="button">Taisyti</button>
+    <button id="markSent" class="btn" type="button">Jau išsiunčiau</button>
+  </div>
+</dialog>
+
+<dialog id="scanDlg" aria-label="Brūkšninio kodo skenavimas">
+  <div class="cam"><video id="video" playsinline muted></video><i></i></div>
+  <p id="scanMsg" role="status"></p>
+  <button id="closeScan" class="btn wide" type="button">Atšaukti</button>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

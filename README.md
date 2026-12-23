@@ -35,3 +35,16 @@ Veikia Safari naršyklėje, Mac ir App Store nereikia.
 
 ## Failai
 `index.html`, `app.js`, `style.css`, `manifest.webmanifest`, `icon-*.png`. Jokių priklausomybių ar kompiliavimo nereikia.
+
+# Klientų nusiskundimai (`nusiskundimai/`)
+
+Atskira programėlė tame pačiame talpinime: `<svetainės adresas>/nusiskundimai/`. Paruošia nusiskundimo laišką
+Kauno sandėliui (ks@getz.lt) su tema `Klientas | Užsakymo arba sąskaitos nr. | Problema` ir visais prašomais duomenimis.
+
+- Formoje negalima praleisti privalomų laukų. Prekės kodą galima **nuskenuoti kamera**.
+- **„Atidaryti laišką“** atidaro telefono pašto programėlę su užpildytu adresu, tema ir tekstu. Išsiunčiate jūs, iš savo pašto.
+- **Nuotraukos:** interneto programėlė negali pati jų prisegti prie laiško. „Kopijuoti nuotraukas“ sudeda jas į vieną paveikslą, kurį įklijuojate į laišką.
+- **Registras** rodo iš šio telefono išsiųstus nusiskundimus, jų būseną ir dažniausias problemas. Įspėja, jei tas pats numeris jau registruotas.
+- Duomenys saugomi tik telefone. Programėlė veikia ir be ryšio.
+
+Problemų ir sprendimų sąrašai bei gavėjo adresas yra `nusiskundimai/app.js` pradžioje. Brūkšninius kodus skaito [ZXing](https://github.com/zxing-js/library) (MIT).
